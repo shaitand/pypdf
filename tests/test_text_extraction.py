@@ -859,6 +859,38 @@ def test_text_moved_without_a_text_positioning_operator__real_file() -> None:
     assert "TeamSystem Software" in page.extract_text()
 
 
+@pytest.mark.parametrize(
+    ("content_stream", "expected"),
+    [
+        # "RIGHT" is 38.004 wide and "LEFT" 29.34. The offsets move the text by 12 per 1000
+        pytest.param(b"[(RIGHT) 15000 (LEFT)] TJ", "RIGHT LEFT", id="to-the-left"),
+        pytest.param(b"[(RIGHT) 7500 7500 (LEFT)] TJ", "RIGHT LEFT", id="two-offsets"),
+        pytest.param(b"[(RIGHT) 15000] TJ (LEFT) Tj", "RIGHT LEFT", id="offset-at-the-end"),
+        pytest.param(b"(RIGHT) Tj [15000 (LEFT)] TJ", "RIGHT LEFT", id="offset-at-the-start"),
+        pytest.param(b"(RIGHT) Tj 0 0 Td [15000 (LEFT)] TJ", "RIGHT LEFT", id="offset-after-a-move"),
+        pytest.param(b"[(RIGHT) 15000 (LE) 20 (FT)] TJ", "RIGHT LEFT", id="kerned"),
+        pytest.param(b"[(RIGHT) 15000 (LE)] TJ (FT) Tj", "RIGHT LEFT", id="word-goes-on"),
+        pytest.param(b"50 Tz [(RIGHT) 15000 (LEFT)] TJ", "RIGHT LEFT", id="scaled"),
+        # Left of the last string, but right of the first one
+        pytest.param(b"[(A) -30000 (RIGHT) 15000 (LEFT)] TJ", "A RIGHT LEFT", id="between-two-strings"),
+        pytest.param(b"[(A) -30000 (RIGHT)] TJ 150 0 Td (LEFT) Tj", "A RIGHT LEFT", id="moved-between-two-strings"),
+        # The offset does not count once Td has moved the text, and the line check takes the font size set before Td
+        pytest.param(b"[(LE) 5000] TJ 14.676 0 Td (FT) Tj", "LEFT", id="offset-before-a-move"),
+        pytest.param(b"/F1 30 Tf [(One) 5000] TJ /F1 12 Tf 0 -20 Td (Two) Tj", "One\nTwo", id="offset-before-a-font"),
+        # No word gap: kerning, a letter drawn over the last one, and a word drawn from its last letter to its first
+        pytest.param(b"[(WA) 80 (VE) 120 (S)] TJ", "WAVES", id="kerning"),
+        pytest.param(b"[(cafe) 445 (~)] TJ", "cafe~", id="accent"),
+        pytest.param(b"[(c) 1056 (b) 1112 (a)] TJ", "cba", id="from-the-last-letter"),
+    ],
+)
+@pytest.mark.parametrize("matrix", [pytest.param(b"1 0 0 1", id="upright"), pytest.param(b"0 2 -2 0", id="upwards")])
+def test_text_moved_left_by_a_tj_offset(content_stream: bytes, expected: str, matrix: bytes) -> None:
+    """Text that a number in a TJ array moved wholly before the previous string is a new word."""
+    content = b"BT /F1 12 Tf " + matrix + b" 300 400 Tm " + content_stream + b" ET"
+    page = PdfReader(_page_with_helvetica(content)).pages[0]
+    assert page.extract_text() == expected
+
+
 def test_right_to_left_text_shown_left_of_the_previous_text() -> None:
     """In a right-to-left script, text shown before the previous text continues it."""
     # "ab" is 13.34 wide and "cd" 12.67

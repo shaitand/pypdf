@@ -127,7 +127,7 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
     spacewidth: float,
     str_height: float,
     line_span: tuple[int, float, float] | None,
-    measure_widths: Callable[[], tuple[float, int, float]] | None = None,
+    measure_widths: Callable[[], tuple[float, int, float, float]] | None = None,
 ) -> tuple[str, str, list[float], list[float], tuple[int, float, float] | None]:
     cm_prev = cmtm_prev[0]
     tm_prev = cmtm_prev[1]
@@ -216,7 +216,7 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
                 opened = 0.7 * font_size * scale_y * turn if 0 < turn <= 0.5 else 0.0
                 starts_word = moved_width - opened >= word_gap
             elif (
-                moved_width < -spacewidth * scale_prev_x
+                moved_width < (str_widths - spacewidth) * scale_prev_x
                 # Without it, the moved text has already been added, so a space would come after it.
                 and measure_widths is not None
                 # In right-to-left scripts, the text further left is always the next one.
@@ -227,10 +227,14 @@ def crlf_space_check(  # noqa: PLR0913, PLR0917
                 # A letter that only touches the last character does not tell, as some files draw a word
                 # from its last letter to its first, so it needs a word gap. A longer text cannot
                 # continue a word that way, so it may even reach half a word gap into that character.
-                shown_width, shown_length, last_width = measure_widths()
+                shown_width, shown_length, last_width, last_run_width = measure_widths()
                 gap = spacewidth if shown_length == 1 else -0.5 * spacewidth
                 shown_end = moved_width + shown_width * math.sqrt(m[0]**2 + m[1]**2)
-                starts_word = shown_end < (str_widths - last_width - gap) * scale_prev_x
+                # The text has to start before the last string, which may itself stand after a gap in its TJ array.
+                starts_word = (
+                    moved_width < (str_widths - last_run_width - spacewidth) * scale_prev_x
+                    and shown_end < (str_widths - last_width - gap) * scale_prev_x
+                )
             if starts_word:
                 text += " "
         if last in ("", "\n") or line_span is None or line_span[0] != axis_index:

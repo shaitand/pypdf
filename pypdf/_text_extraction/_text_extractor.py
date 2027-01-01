@@ -188,30 +188,36 @@ class PlainTextAssembler:
             self._pending_move = _PendingMove(str_widths, self._font_state())
         else:
             # A TJ offset shown since the previous move no longer applies: it only moved the text
-            # matrix, and this move starts again from the text line matrix.
+            # matrix, and this move starts again from the text line matrix. If the offset was the
+            # first move, the font values date from before a Tf that came after it.
+            if self._pending_move.start:
+                self._pending_move.font_state = self._font_state()
             self._pending_move.start = 0.0
         self._actual_str_size["str_widths"] = 0.0
         self._starts_text_object = False
 
-    def _add_implicit_move(self) -> None:
-        """Compare text that only BT, cm or Q moved with the previous text before it is added."""
+    def _add_implicit_move(self, offset: float = 0.0) -> None:
+        """Compare text that only BT, cm, Q or a TJ offset moved with the previous text before it is added."""
         if self._starts_text_object:
             self.move_text_position()
-        elif self._pending_move is None and self.state.cm_matrix != self.cm_prev:
+        elif self._pending_move is None and (
+            # An offset too far back for kerning
+            offset >= self._synthetic_space_threshold or self.state.cm_matrix != self.cm_prev
+        ):
             # Inside a text object, the text goes on where the previous text ends.
             str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
             self._pending_move = _PendingMove(str_widths, self._font_state(), start=str_widths)
 
-    def _measure_widths(self, run: TextRun | None, following: Iterable[Any]) -> tuple[float, int, float]:
+    def _measure_widths(self, run: TextRun | None, following: Iterable[Any]) -> tuple[float, int, float, float]:
         """
         Measure how far a string and the TJ elements after it reach up to the first word gap.
 
         Returns:
-            The width, the number of character codes shown, and how far the text
-            position moved since the start of the last character shown before.
+            The width, the number of character codes shown, and how far the text position
+            moved since the start of the last character and of the last string shown before.
 
         """
-        last_width = 0.0
+        last_width = last_run_width = 0.0
         if self._last_run is not None:
             last_run, character_spacing, horizontal_scaling = self._last_run
             last_width = self.compute_str_widths(
@@ -223,13 +229,14 @@ class PlainTextAssembler:
                 )
                 + self._offset_after_last_run
             )
+            last_run_width = self.compute_str_widths(last_run.advance + self._offset_after_last_run)
         if run is None:
-            return 0.0, 0, last_width
+            return 0.0, 0, last_width, last_run_width
         state = self.state
         encoding = state.font_resource.get("/Encoding", NullObject()).get_object() if state.font_resource else None
         if isinstance(encoding, str) and encoding.endswith("V"):
             # Such a font writes downwards, so its widths do not tell where the text ends.
-            return math.inf, 0, last_width
+            return math.inf, 0, last_width, last_run_width
         width = end = run.advance
         length = len(run.codes)
         for element in following:
@@ -246,7 +253,7 @@ class PlainTextAssembler:
                 if length and width < 0:
                     # The next string starts left of this one, like in a word drawn from its last letter to its first.
                     break
-        return self.compute_str_widths(end), length, last_width
+        return self.compute_str_widths(end), length, last_width, last_run_width
 
     def show_text(self, *, run: TextRun | None, following: Iterable[Any] = ()) -> None:
         """Show a string after the pending move; None for an operand that is no string."""
@@ -267,7 +274,7 @@ class PlainTextAssembler:
 
     def adjust_text_position(self, *, offset: float) -> None:
         """Add a space for a word gap in a TJ array and count the offset in the text width."""
-        self._add_implicit_move()
+        self._add_implicit_move(offset)
         if self._pending_move is not None:
             # No glyph has been shown since the move, so the offset only moves where the next glyph
             # starts, and whether that is a word gap is decided when the glyph is shown. A Tm back to
@@ -307,7 +314,7 @@ class PlainTextAssembler:
         self,
         str_widths: float,
         font_state: _FontState | None = None,
-        measure_widths: Callable[[], tuple[float, int, float]] | None = None,
+        measure_widths: Callable[[], tuple[float, int, float, float]] | None = None,
         start: float = 0.0,
     ) -> None:
         """Handle common post-processing for text positioning operations."""
