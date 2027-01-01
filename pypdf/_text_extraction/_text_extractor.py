@@ -49,10 +49,11 @@ class _FontState(NamedTuple):
 
 @dataclass
 class _PendingMove:
-    """A Td, Tm or T* that no text has been shown after yet."""
+    """A move of the text position that no text has been shown after yet."""
 
     str_widths: float  # Width of the text shown before the first of the moves
     font_state: _FontState  # Font values at the first of the moves
+    start: float = 0.0  # How far after the text matrix the next text starts
 
 
 class PlainTextAssembler:
@@ -91,8 +92,10 @@ class PlainTextAssembler:
         self._offset_after_last_run = 0.0
         # (axis index, min, max) of baselines kept on the current extracted line.
         self._line_span: tuple[int, float, float] | None = None
-        # A Td, Tm or T* that no text has been shown after yet, see move_text_position.
+        # A move that no text has been shown after yet, see move_text_position.
         self._pending_move: _PendingMove | None = None
+        # Whether BT moved the text position to the origin, with no other move or text since.
+        self._starts_text_object: bool = False
 
         # Whether the last character of self.text is a space added for a gap, with no text shown since.
         self._has_added_space: bool = False
@@ -119,6 +122,7 @@ class PlainTextAssembler:
         self.rtl_dir = False
         self._line_span = None
         self._pending_move = None
+        self._starts_text_object = False
         self._has_added_space = False
 
     def compute_str_widths(self, str_widths: float) -> float:
@@ -162,6 +166,7 @@ class PlainTextAssembler:
     def begin_text(self) -> None:
         """Handle BT."""
         self._flush_text()
+        self._starts_text_object = True
 
     def end_text(self) -> None:
         """Handle ET."""
@@ -178,15 +183,24 @@ class PlainTextAssembler:
         # by ReportLab, must not break the line when the next text object continues on it.
         # The font values are taken at the first move, as when moves were compared right away,
         # so a smaller font set before a superscript does not make its rise a line break.
-        str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
-        self._actual_str_size["str_widths"] = 0.0
         if self._pending_move is None:
+            str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
             self._pending_move = _PendingMove(str_widths, self._font_state())
         else:
-            # Includes a TJ offset shown since the previous move, which no longer applies:
-            # the offset only moved the text matrix, and this move starts again from the
-            # text line matrix (see adjust_text_position).
-            self._pending_move.str_widths += str_widths
+            # A TJ offset shown since the previous move no longer applies: it only moved the text
+            # matrix, and this move starts again from the text line matrix.
+            self._pending_move.start = 0.0
+        self._actual_str_size["str_widths"] = 0.0
+        self._starts_text_object = False
+
+    def _add_implicit_move(self) -> None:
+        """Compare text that only BT, cm or Q moved with the previous text before it is added."""
+        if self._starts_text_object:
+            self.move_text_position()
+        elif self._pending_move is None and self.state.cm_matrix != self.cm_prev:
+            # Inside a text object, the text goes on where the previous text ends.
+            str_widths = self.compute_str_widths(self._actual_str_size["str_widths"])
+            self._pending_move = _PendingMove(str_widths, self._font_state(), start=str_widths)
 
     def _measure_widths(self, run: TextRun | None, following: Iterable[Any]) -> tuple[float, int, float]:
         """
@@ -236,11 +250,15 @@ class PlainTextAssembler:
 
     def show_text(self, *, run: TextRun | None, following: Iterable[Any] = ()) -> None:
         """Show a string after the pending move; None for an operand that is no string."""
+        self._add_implicit_move()
         if self._pending_move is not None:
             pending_move = self._pending_move
             self._pending_move = None
             self._post_process_text_operation(
-                pending_move.str_widths, pending_move.font_state, partial(self._measure_widths, run, following)
+                pending_move.str_widths,
+                pending_move.font_state,
+                partial(self._measure_widths, run, following),
+                pending_move.start,
             )
         if run is not None:
             self._previous_synthetic_space_threshold = None
@@ -249,15 +267,14 @@ class PlainTextAssembler:
 
     def adjust_text_position(self, *, offset: float) -> None:
         """Add a space for a word gap in a TJ array and count the offset in the text width."""
+        self._add_implicit_move()
         if self._pending_move is not None:
-            # No glyph has been shown since the last Td, Tm or T*, so the offset only moves where the
-            # next glyph starts, and whether that is a word gap is decided when the glyph is shown. A Tm
-            # back to the start of the line followed by [-3045.6 (es)] TJ can continue a word. The offset
-            # counts as advance from the text line matrix, and for the word-gap check it shortens the
-            # text shown before the move by as much.
+            # No glyph has been shown since the move, so the offset only moves where the next glyph
+            # starts, and whether that is a word gap is decided when the glyph is shown. A Tm back to
+            # the start of the line followed by [-3045.6 (es)] TJ can continue a word.
             advance = -offset * self.state.font_size * self.state.horizontal_scaling
             self._actual_str_size["str_widths"] += advance
-            self._pending_move.str_widths -= self.compute_str_widths(advance)
+            self._pending_move.start += self.compute_str_widths(advance)
             return
         # The offset moved the pen, so it counts towards the width and the added space does not.
         # Like the glyph widths, it is scaled horizontally.
@@ -291,17 +308,21 @@ class PlainTextAssembler:
         str_widths: float,
         font_state: _FontState | None = None,
         measure_widths: Callable[[], tuple[float, int, float]] | None = None,
+        start: float = 0.0,
     ) -> None:
         """Handle common post-processing for text positioning operations."""
         text_was_empty = self.text == ""
         text_length = len(self.text)
         if font_state is None:
             font_state = self._font_state()
+        tm_matrix = self.state.tm_matrix
+        if start:
+            tm_matrix = mult([1.0, 0.0, 0.0, 1.0, start, 0.0], tm_matrix)
         try:
             self.text, self.output, self.cm_prev, self.tm_prev, self._line_span = crlf_space_check(
                 self.text,
                 (self.cm_prev, self.tm_prev),
-                (self.state.cm_matrix, self.state.tm_matrix),
+                (self.state.cm_matrix, tm_matrix),
                 (self.memo_cm, self.memo_tm),
                 font_state.font_resource,
                 self.orientations,
@@ -314,6 +335,8 @@ class PlainTextAssembler:
                 self._line_span,
                 measure_widths,
             )
+            if start:
+                self.tm_prev = self.state.tm_matrix.copy()
             # The check either adds a space to the text or moves the text to the output.
             if len(self.text) > text_length:
                 self._has_added_space = True

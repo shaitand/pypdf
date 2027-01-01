@@ -811,16 +811,52 @@ def test_text_on_a_curve_keeps_words_whole(tops: int, mirrored: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    ("operators", "expected"),
+    ("content_stream", "expected"),
     [
-        pytest.param(b"(LE) Tj ET 1 0 0 1 14 0 cm BT /F1 12 Tf (FT) Tj", "RIGHTLEFT ", id="two-text-objects"),
-        pytest.param(b"[(L) 10 (EFT)] TJ", "RIGHTLEFT", id="kerned"),
+        # "RIGHT" is 38.004 wide, "LEFT" 29.34 and "LE" 14.676
+        pytest.param(b"BT (LEFT) Tj ET 1 0 0 1 90 0 cm BT (RIGHT) Tj ET", "LEFT RIGHT", id="word-gap"),
+        pytest.param(b"BT (RIGHT) Tj ET 1 0 0 1 -90 0 cm BT (LEFT) Tj ET", "RIGHT LEFT", id="to-the-left"),
+        pytest.param(b"BT (One) Tj ET 1 0 0 1 0 -20 cm BT (Two) Tj ET", "One\nTwo", id="next-line"),
+        pytest.param(b"BT (LE) Tj ET 1 0 0 1 14.676 0 cm BT (FT) Tj ET", "LEFT", id="same-word"),
+        pytest.param(
+            b"BT (RIGHT) Tj ET 1 0 0 1 -90 0 cm BT (LE) Tj ET 1 0 0 1 14 0 cm BT (FT) Tj ET",
+            "RIGHT LEFT",
+            id="word-gap-then-same-word",
+        ),
+        pytest.param(b"BT (RIGHT) Tj ET 1 0 0 1 -90 0 cm BT [(L) 10 (EFT)] TJ ET", "RIGHT LEFT", id="kerned"),
+        # The offset moves "FT" to the end of "LE", or past a gap after it
+        pytest.param(b"BT (LE) Tj ET 2 0 0 2 0 0 cm BT [-611.5 (FT)] TJ ET", "LEFT", id="offset-first-same-word"),
+        pytest.param(b"BT (LE) Tj ET 2 0 0 2 0 0 cm BT [-1611.5 (FT)] TJ ET", "LE FT", id="offset-first-word-gap"),
+        # Inside a text object, the text goes on after "LE", in the moved coordinate system
+        pytest.param(b"BT (LE) Tj 1 0 0 1 90 0 cm (FT) Tj ET", "LE FT", id="inside-a-text-object"),
+        pytest.param(b"BT (LE) Tj 1 0 0 1 0 0 cm (FT) Tj ET", "LEFT", id="inside-a-text-object-same-word"),
+        pytest.param(b"BT (One) Tj 1 0 0 1 0 -20 cm (Two) Tj ET", "One\nTwo", id="inside-a-text-object-next-line"),
+        pytest.param(b"q 1 0 0 1 0 20 cm BT (One) Tj Q (Two) Tj ET", "One\nTwo", id="restored-inside-a-text-object"),
+        pytest.param(b"BT (LE) Tj 2 0 0 2 0 0 cm (FT) Tj ET", "LE FT", id="scaled-inside-a-text-object"),
+        # BT alone moves the text back to the origin
+        pytest.param(b"BT 0 20 Td (One) Tj ET BT (Two) Tj ET", "One\nTwo", id="begin-text"),
+        pytest.param(b"BT 90 0 Td (RIGHT) Tj ET BT (LEFT) Tj ET", "RIGHT LEFT", id="begin-text-to-the-left"),
     ],
 )
-def test_text_moved_left_by_cm_keeps_words_whole(operators: bytes, expected: str) -> None:
-    """A move by cm alone is checked after the text was added, which is too late to put a space before it."""
-    content = b"BT /F1 12 Tf (RIGHT) Tj ET 1 0 0 1 -90 0 cm BT /F1 12 Tf " + operators + b" ET"
-    assert PdfReader(_page_with_helvetica(content)).pages[0].extract_text() == expected
+@pytest.mark.parametrize("matrix", [pytest.param(b"1 0 0 1", id="upright"), pytest.param(b"0 2 -2 0", id="upwards")])
+@pytest.mark.parametrize("in_form", [pytest.param(False, id="page"), pytest.param(True, id="form")])
+def test_text_moved_without_a_text_positioning_operator(
+    content_stream: bytes, expected: str, matrix: bytes, in_form: bool
+) -> None:
+    """Text that only cm, Q or BT moved is compared with the previous text like text moved by Td."""
+    content = b"/F1 12 Tf " + matrix + b" 300 400 cm " + content_stream
+    page = PdfReader(
+        _page_with_form_xobject(b"/Fx Do", [1, 0, 0, 1, 0, 0], content) if in_form else _page_with_helvetica(content)
+    ).pages[0]
+    assert page.extract_text() == expected
+
+
+@pytest.mark.enable_socket
+def test_text_moved_without_a_text_positioning_operator__real_file() -> None:
+    """Two columns whose text is placed by cm alone are words of their own (issue #3517)."""
+    url = "https://github.com/user-attachments/files/23900687/cedolini_esempio-1.pdf"
+    page = PdfReader(BytesIO(get_data_from_url(url=url, name="issue3517.pdf"))).pages[0]
+    assert "TeamSystem Software" in page.extract_text()
 
 
 def test_right_to_left_text_shown_left_of_the_previous_text() -> None:
