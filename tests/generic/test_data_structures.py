@@ -662,6 +662,12 @@ def test_content_stream__parse_content_stream__simple_tokens(data: bytes, caplog
         pytest.param(b"1 2 m 1 0 R 3 4 l", id="error-indirect-reference"),
         pytest.param(b"1 w " + b"9" * 70 + b" w", id="error-integer-too-long"),
         pytest.param(b"1 2 m 3 4 l S " * 10, id="long-run"),
+        pytest.param(b"1 2 m 3 4 l S (a) Tj 1 2 m 3 4 l S 5 6 Td 1 2 m 3 4 l S T*", id="text-operator-after-a-run"),
+        pytest.param(b"1 2 m 3 4 l 5 6", id="run-cut-off-after-operands"),
+        pytest.param(b"1 2 m 3 4 l S", id="run-cut-off-after-an-operator"),
+        pytest.param(b"1 2 m S BI /W 1 /H 1 /BPC 8 /CS /G ID \x00 EI 3 4 m S (a) Tj", id="inline-image-after-a-run"),
+        pytest.param(b"1 2 m % 3 4 l\n3 4 l S % (a) Tj\n(b) Tj 1 w % 2 w\nS", id="comment-in-a-run"),
+        pytest.param(b"/Span <</ActualText (b)>> BDC 1 w 0 g EMC 1 w EMC (a) Tj", id="end-of-marked-content"),
     ],
 )
 def test_text_content_stream__leaves_out_drawing_operations(data: bytes) -> None:
@@ -670,7 +676,7 @@ def test_text_content_stream__leaves_out_drawing_operations(data: bytes) -> None
 
     ISO 32000-2:2020, 8.5 (paths) and 8.6.8 (colors): these operators do not change the text state.
     """
-    drawing = b"m l c v y h re S s f F f* B B* b b* n W W* w J j M i g G rg RG k K sc SC scn SCN EMC".split()
+    drawing = b"m l c v y h re S s f F f* B B* b b* n W W* w J j M i g G rg RG k K sc SC scn SCN".split()
 
     def parse(content_stream: ContentStream) -> tuple[list[tuple[object, bytes]], str]:
         try:
@@ -689,7 +695,7 @@ def test_text_content_stream__token_limit() -> None:
     content_stream = TextContentStream(stream=None, pdf=None)
     with apply_configuration(stream_parsing_work_maximum_count=70):
         content_stream._parse_content_stream(data)
-    assert content_stream._operations == []
+    assert content_stream._operations == [([1, 2], b"m")]
     with (
         apply_configuration(stream_parsing_work_maximum_count=69),
         pytest.raises(LimitReachedError, match=r"^Reached maximum number of tokens per stream\.$"),

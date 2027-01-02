@@ -1540,7 +1540,9 @@ class ContentStream(DecodedStreamObject):
     * when .operations is set, ._data is set to None.
     """
     _OPERATOR_LENGTH_LIMIT = 128
-    # Matches whole operations that the parsing leaves out, see TextContentStream.
+    # Operators that the parsing may leave out with their operands, and the pattern for a run of them,
+    # see TextContentStream.
+    _SKIPPED_OPERATORS: ClassVar[frozenset[bytes]] = frozenset()
     _SKIPPED_OPERATIONS: ClassVar[re.Pattern[bytes] | None] = None
 
     def __init__(
@@ -1717,14 +1719,18 @@ class ContentStream(DecodedStreamObject):
         position = 0
         operands: list[int | str | PdfObject] = []
         parsing_budget = StreamParsingBudget(remaining_budget=get_configuration().stream_parsing_work_maximum_count)
+        skipped_operators = self._SKIPPED_OPERATORS
         skipped_operations = self._SKIPPED_OPERATIONS
+        # Operations to skip mostly follow each other, so only try after one of them.
+        try_to_skip = False
         while True:
-            if skipped_operations is not None and not operands:
+            if try_to_skip and skipped_operations is not None:
                 match = skipped_operations.match(data, position)
                 if match is not None:
                     self._check_limits(parsing_budget=parsing_budget, token_decrement=len(match[0].split()))
                     position = match.end()
                     continue
+                try_to_skip = False
             match = _CONTENT_STREAM_SIMPLE_TOKEN.match(data, position)
             if match is not None:
                 self._check_limits(parsing_budget=parsing_budget, token_decrement=1)
@@ -1733,6 +1739,7 @@ class ContentStream(DecodedStreamObject):
                 if operator is not None:
                     self._operations.append((operands, operator))
                     operands = []
+                    try_to_skip = operator in skipped_operators
                 # Only valid numbers are matched, thus skip the error handling
                 # of the constructors, which is costly for millions of numbers.
                 elif float_value is not None:
@@ -1853,21 +1860,25 @@ class ContentStream(DecodedStreamObject):
 
 class TextContentStream(ContentStream):
     """
-    A content stream whose operations leave out those that only draw.
+    A content stream whose operations leave out most of those that only draw.
 
     Text extraction has no use for paths, colors and line styles, which make
     up most of a drawing. Their operands are numbers only, so a run of such
     operations is found in one match instead of one match for each token.
+    The first operation of a run stays.
     """
 
+    # Path, clipping, color and line style operators
+    _SKIPPED_OPERATORS = frozenset(
+        b"m l h c v y re S s f F f* B B* b b* n W W* w J j M i g G rg RG k K sc SC scn SCN".split()
+    )
     _SKIPPED_OPERATIONS = re.compile(
         # Limited, so that a long run does not need much memory
         rb"(?:"
         # At most six operands, in the form and length that _CONTENT_STREAM_SIMPLE_TOKEN allows
         rb"(?:[\t\n\f\r ]*[+-]?(?:\d{1,23}(?:\.\d{0,22})?|\.\d{1,22})(?=[\t\n\f\r ])){0,6}"
         rb"[\t\n\f\r ]*"
-        # Path, clipping, color and line style operators
-        rb"(?:[mlhcvySsFnwJjMigGkK]|re|[fBbW]\*?|rg|RG|scn?|SCN?|EMC)(?=[\t\n\f\r ])"
+        rb"(?:" + b"|".join(map(re.escape, sorted(_SKIPPED_OPERATORS))) + rb")(?=[\t\n\f\r ])"
         rb"){1,200}"
     )
 
